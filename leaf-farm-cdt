@@ -1,0 +1,205 @@
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+local isFarming = false
+
+local folder = Workspace:WaitForChild("Destructibles"):WaitForChild("Thanksgiving2026LeafPile")
+
+-- Функції натискання та відпускання клавіш W / S
+local function holdKey(keyCode)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+	end)
+end
+
+local function releaseKey(keyCode)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+	end)
+end
+
+local function releaseAllKeys()
+	releaseKey(Enum.KeyCode.W)
+	releaseKey(Enum.KeyCode.S)
+end
+
+-- Підсвітка кущів (ESP)
+local function addESP(obj)
+	if obj:FindFirstChild("LeafESP") then return end
+	
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "LeafESP"
+	highlight.Adornee = obj
+	highlight.FillColor = Color3.fromRGB(255, 120, 0)
+	highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+	highlight.FillTransparency = 0.4
+	highlight.OutlineTransparency = 0
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Parent = obj
+end
+
+for _, item in ipairs(folder:GetChildren()) do
+	addESP(item)
+end
+
+folder.ChildAdded:Connect(function(newItem)
+	task.wait(0.1)
+	addESP(newItem)
+end)
+
+-- UI кнопка
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "LeafFarmMenu"
+screenGui.ResetOnSpawn = false
+pcall(function() screenGui.Parent = CoreGui end)
+if not screenGui.Parent then screenGui.Parent = player:WaitForChild("PlayerGui") end
+
+local toggleButton = Instance.new("TextButton")
+toggleButton.Name = "ToggleButton"
+toggleButton.Size = UDim2.new(0, 175, 0, 40)
+toggleButton.Position = UDim2.new(0.5, -87, 0.78, 0)
+toggleButton.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleButton.TextSize = 14
+toggleButton.Font = Enum.Font.GothamBold
+toggleButton.Text = "Leaf Farm [M]: OFF"
+toggleButton.Parent = screenGui
+
+local uiCorner = Instance.new("UICorner")
+uiCorner.CornerRadius = UDim.new(0, 8)
+uiCorner.Parent = toggleButton
+
+local function updateButtonUI()
+	if isFarming then
+		toggleButton.Text = "Leaf Farm [M]: ON"
+		toggleButton.BackgroundColor3 = Color3.fromRGB(255, 120, 0)
+	else
+		toggleButton.Text = "Leaf Farm [M]: OFF"
+		toggleButton.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+	end
+end
+
+-- Пошук машини
+local function getCarModel()
+	local character = player.Character
+	if not character then return nil end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.SeatPart then
+		local seat = humanoid.SeatPart
+		local current = seat.Parent
+		while current and current ~= Workspace do
+			if current.Parent and current.Parent.Name == "Cars" then
+				return current
+			end
+			current = current.Parent
+		end
+		return seat.Parent.Parent
+	end
+	return nil
+end
+
+-- Координати куща
+local function getTargetCFrame(obj)
+	if not obj or not obj.Parent then return nil end
+	if obj:IsA("BasePart") then
+		return obj.CFrame
+	elseif obj:IsA("Model") then
+		return obj:GetPivot()
+	end
+	local part = obj:FindFirstChildWhichIsA("BasePart", true)
+	return part and part.CFrame or nil
+end
+
+-- Телепорт перед кущем + натискання W, потім S
+local function farmLeafWithWS(leaf)
+	local cf = getTargetCFrame(leaf)
+	if not cf then return end
+
+	local car = getCarModel()
+	if car then
+		if not car.PrimaryPart then
+			car.PrimaryPart = car:FindFirstChild("VehicleSeat") or car:FindFirstChild("Body") or car:FindFirstChildOfClass("BasePart")
+		end
+		if car.PrimaryPart then
+			-- Ставимо машину трохи позаду куща носом до нього
+			local lookDir = car.PrimaryPart.CFrame.LookVector
+			local startPos = cf.Position - (lookDir * 8) + Vector3.new(0, 2, 0)
+			car:PivotTo(CFrame.new(startPos, cf.Position + Vector3.new(0, 2, 0)))
+			car.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
+		end
+	else
+		local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			hrp.CFrame = cf + Vector3.new(0, 3, 0)
+		end
+	end
+
+	-- 1. Затискаємо W (їдемо вперед) до 1.5 сек
+	releaseKey(Enum.KeyCode.S)
+	holdKey(Enum.KeyCode.W)
+
+	for _ = 1, 15 do
+		if not isFarming or not leaf or leaf.Parent ~= folder then
+			releaseAllKeys()
+			return
+		end
+		task.wait(0.1)
+	end
+
+	-- 2. Відпускаємо W і затискаємо S (здаємо назад) до 1.5 сек
+	releaseKey(Enum.KeyCode.W)
+	holdKey(Enum.KeyCode.S)
+
+	for _ = 1, 15 do
+		if not isFarming or not leaf or leaf.Parent ~= folder then
+			releaseAllKeys()
+			return
+		end
+		task.wait(0.1)
+	end
+
+	releaseAllKeys()
+end
+
+-- Головний цикл
+local function toggleFarm()
+	isFarming = not isFarming
+	updateButtonUI()
+
+	if isFarming then
+		task.spawn(function()
+			while isFarming do
+				local leaves = folder:GetChildren()
+				if #leaves == 0 then
+					releaseAllKeys()
+					task.wait(0.5)
+				else
+					for _, leaf in ipairs(leaves) do
+						if not isFarming then break end
+						if leaf and leaf.Parent == folder then
+							farmLeafWithWS(leaf)
+						end
+					end
+				end
+			end
+			releaseAllKeys()
+		end)
+	else
+		releaseAllKeys()
+	end
+end
+
+toggleButton.MouseButton1Click:Connect(toggleFarm)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.M then
+		toggleFarm()
+	end
+end)
+
+updateButtonUI()
