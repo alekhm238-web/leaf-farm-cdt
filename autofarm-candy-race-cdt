@@ -1,0 +1,233 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+-- Тайминги под темп со скрина (лучший круг 18.0s, общее ~1:36)
+local LAP_DURATION = 19.0
+local CHECKPOINT_COUNT = 10
+local TOTAL_LAPS = 5
+local HOVER_HEIGHT = 2.5
+
+local isRunning = false
+local currentLap = 0
+
+local function getRaceFolder()
+	local races = Workspace:FindFirstChild("Races")
+	if races and races:FindFirstChild("FrostbiteRun") then
+		return races.FrostbiteRun
+	end
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj.Name == "FrostbiteRun" and obj:FindFirstChild("Checkpoints") then
+			return obj
+		end
+	end
+	return nil
+end
+
+local function getCarModel()
+	local char = player.Character
+	if not char then return nil, nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local seatPart = hum and hum.SeatPart
+	if not seatPart then return nil, nil end
+
+	local car = seatPart.Parent
+	while car and car ~= Workspace do
+		if car:IsA("Model") and (car.Parent == Workspace or (car.Parent and (car.Parent.Name == "Cars" or car.Parent.Name == "Vehicles"))) then
+			return car, seatPart
+		end
+		car = car.Parent
+	end
+	return seatPart.Parent, seatPart
+end
+
+local function getMainTriggerPart(container, preferredName)
+	if not container then return nil end
+	if container:IsA("BasePart") then return container end
+
+	if preferredName then
+		local named = container:FindFirstChild(preferredName)
+		if named then
+			if named:IsA("BasePart") then return named end
+			local sub = named:FindFirstChildWhichIsA("BasePart", true)
+			if sub then return sub end
+		end
+	end
+
+	for _, d in ipairs(container:GetDescendants()) do
+		if d:IsA("BasePart") and d.Name ~= "TurnSign" then
+			return d
+		end
+	end
+	return container:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function glideToPart(targetPart, duration)
+	if not targetPart or not targetPart:IsA("BasePart") then return end
+	local char = player.Character
+	if not char then return end
+
+	local car, seatPart = getCarModel()
+	local rootPart = (car and (car.PrimaryPart or seatPart or car:FindFirstChildWhichIsA("BasePart", true)))
+		or char:FindFirstChild("HumanoidRootPart")
+	if not rootPart then return end
+
+	if car and car:IsA("Model") and not car.PrimaryPart then
+		car.PrimaryPart = rootPart
+	end
+
+	local startPos = rootPart.Position
+	local endPos = targetPart.Position + Vector3.new(0, HOVER_HEIGHT, 0) + (targetPart.CFrame.LookVector * 4)
+
+	local startTime = os.clock()
+	while isRunning do
+		local now = os.clock()
+		local alpha = math.clamp((now - startTime) / math.max(duration, 0.05), 0, 1)
+
+		local currentPos = startPos:Lerp(endPos, alpha)
+		local lookDir = (endPos - currentPos)
+		local targetCF
+		if lookDir.Magnitude > 0.1 then
+			targetCF = CFrame.lookAt(currentPos, currentPos + Vector3.new(lookDir.X, 0, lookDir.Z))
+		else
+			targetCF = CFrame.new(currentPos) * (rootPart.CFrame - rootPart.CFrame.Position)
+		end
+
+		if car and car:IsA("Model") then
+			car:PivotTo(targetCF)
+			for _, p in ipairs(car:GetDescendants()) do
+				if p:IsA("BasePart") then
+					p.AssemblyLinearVelocity = Vector3.zero
+					p.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+		else
+			rootPart.CFrame = targetCF
+			rootPart.AssemblyLinearVelocity = Vector3.zero
+		end
+
+		if alpha >= 0.75 and typeof(firetouchinterest) == "function" then
+			pcall(function()
+				firetouchinterest(rootPart, targetPart, 0)
+				firetouchinterest(rootPart, targetPart, 1)
+			end)
+		end
+
+		if alpha >= 1 then
+			break
+		end
+		RunService.Heartbeat:Wait()
+	end
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "FrostbiteGlideRaceN"
+screenGui.ResetOnSpawn = false
+pcall(function() screenGui.Parent = CoreGui end)
+if not screenGui.Parent then screenGui.Parent = player:WaitForChild("PlayerGui") end
+
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(0, 250, 0, 42)
+btn.Position = UDim2.new(0.5, -125, 0.78, 0)
+btn.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 14
+btn.Text = "Frostbite Glide [N]: OFF"
+btn.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = btn
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(255, 120, 0)
+stroke.Thickness = 1.5
+stroke.Parent = btn
+
+local function updateUI(customText)
+	if customText then
+		btn.Text = customText
+		return
+	end
+	if isRunning then
+		btn.Text = string.format("Frostbite Glide [N]: %d/%d", currentLap, TOTAL_LAPS)
+		btn.BackgroundColor3 = Color3.fromRGB(30, 150, 75)
+	else
+		btn.Text = "Frostbite Glide [N]: OFF"
+		btn.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+	end
+end
+
+local function runRaceSession()
+	local raceFolder = getRaceFolder()
+	local checkpointsFolder = raceFolder and raceFolder:FindFirstChild("Checkpoints")
+	local goalFolder = raceFolder and raceFolder:FindFirstChild("GoalCheckpoint")
+
+	if not checkpointsFolder or not goalFolder then
+		warn("Не найдены Checkpoints или GoalCheckpoint в FrostbiteRun")
+		isRunning = false
+		updateUI()
+		return
+	end
+
+	local goalPart = getMainTriggerPart(goalFolder, "GoalCheckpoint")
+	local finishGatePart = getMainTriggerPart(goalFolder, "FinishGate")
+	local segmentTime = LAP_DURATION / (CHECKPOINT_COUNT + 1)
+
+	for lap = 1, TOTAL_LAPS do
+		if not isRunning then break end
+		currentLap = lap
+		updateUI()
+		local lapStart = os.clock()
+
+		for i = 1, CHECKPOINT_COUNT do
+			if not isRunning then break end
+			local cpFolder = checkpointsFolder:FindFirstChild(tostring(i))
+			local cpPart = getMainTriggerPart(cpFolder, "Checkpoint")
+			if cpPart then
+				glideToPart(cpPart, segmentTime)
+			end
+		end
+
+		if isRunning then
+			if goalPart then
+				glideToPart(goalPart, segmentTime * 0.6)
+			end
+			if finishGatePart and finishGatePart ~= goalPart then
+				glideToPart(finishGatePart, segmentTime * 0.4)
+			end
+		end
+
+		local elapsed = os.clock() - lapStart
+		if isRunning and elapsed < LAP_DURATION then
+			task.wait(LAP_DURATION - elapsed)
+		end
+	end
+
+	isRunning = false
+	updateUI()
+end
+
+local function toggleRace()
+	isRunning = not isRunning
+	if isRunning then
+		currentLap = 0
+		updateUI()
+		task.spawn(runRaceSession)
+	else
+		updateUI()
+	end
+end
+
+btn.MouseButton1Click:Connect(toggleRace)
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.N then
+		toggleRace()
+	end
+end)
